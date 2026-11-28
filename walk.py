@@ -1,7 +1,11 @@
-# walk_fixed.py
-# Humanoid walking test for MuJoCo.
-# MODE = "stand" -> robot only holds a crouched standing pose (test this FIRST)
-# MODE = "walk"  -> robot also walks forward/backward, reversing every SWITCH_EVERY seconds
+# walk_forward.py
+# OP3 humanoid in MuJoCo: crouch, lean the body forward, then step forward
+# (shift weight onto one foot -> lift the other leg and swing it forward -> put it down -> repeat).
+#
+# Joint axes in op3.xml:
+#   hip_pitch, knee : left = +Y, right = -Y   (so right side uses sign -1)
+#   ank_pitch       : opposite of the knee axis -> foot stays flat when ankle = hip + knee
+#   hip_roll        : -X on both sides; ank_roll : +X on both sides -> same value on both = foot flat
 
 import time, math
 import mujoco, mujoco.viewer
@@ -11,72 +15,52 @@ data = mujoco.MjData(model)
 dt = model.opt.timestep
 
 def act(name):
-    """Return the actuator id for a joint name (actuators are named <joint>_act)."""
+    """Actuator id for a joint (actuators are named <joint>_act)."""
     return model.actuator(name + "_act").id
 
-# ---------------- Settings (tune these) ----------------
-MODE = "stand"      # "stand" or "walk"
-SPEED = 0.5         # steps per second (slower = more stable)
-STRIDE = 0.20       # hip swing in radians
-LIFT = 0.30         # extra knee bend to lift the foot
-CROUCH = 0.5        # base knee bend for a stable stance
-ROLL = 0.08         # side-to-side weight shift in radians
-ROLL_SIGN = 1       # change to -1 if the robot leans AWAY from the standing foot
-ROLL_LEAD = 0.6     # shift weight slightly BEFORE the foot lifts (radians of phase)
-ARM = 0.3           # arm swing in radians
+# ---------------- Settings (tested values) ----------------
+SPEED = 0.4       # gait cycles per second (one cycle = left step + right step)
+STRIDE = 0.15     # hip swing in radians (bigger = longer steps)
+LIFT = 0.30       # extra knee bend to lift the swinging foot
+CROUCH = 0.5      # base knee bend for a stable stance
+LEAN = 0.05       # shifts the center of mass FORWARD (radians, try 0.03 to 0.07)
+ROLL = 0.08       # side-to-side weight shift onto the standing foot
+ROLL_SIGN = -1    # if the robot leans AWAY from the standing foot, change to +1
 
-T_SETTLE = 1.0      # seconds with zero command so the robot drops onto the floor
-T_CROUCH = 2.0      # seconds to ramp smoothly into the crouch
-AMP_RATE = 0.3      # how fast walking fades in/out (per second)
-SWITCH_EVERY = 12.0 # seconds between forward/backward switches
+T_SETTLE = 1.0    # seconds with zero command so the robot lands on the floor
+T_CROUCH = 2.0    # seconds to ramp smoothly into the crouch
+T_RAMP = 3.0      # seconds to fade the stepping in
 
-# ---------------- Startup check: actuator types ----------------
-for i in range(model.nu):
-    name = model.actuator(i).name
-    is_position = (model.actuator_biastype[i] == 1)   # 1 = position-type actuator
-    kp = model.actuator_gainprm[i][0]
-    rng = model.actuator_ctrlrange[i] if model.actuator_ctrllimited[i] else "none"
-    kind = "POSITION (ok)" if is_position else "TORQUE (wrong for angle commands!)"
-    print(f"[ACT] {name:16s} {kind}  kp={kp:.1f}  ctrlrange={rng}")
-
-# Is the first joint a free joint (needed for height/tilt debug)?
-has_free = model.njnt > 0 and model.jnt_type[0] == 0   # 0 = free joint
-
-# ---------------- Pose / gait ----------------
-def pose(phase, amp):
-    """Joint angle targets. amp = 0 -> standing pose, amp = 1 -> full walking."""
+def gait(phase, amp):
+    """Joint targets. phase in [0,1): left leg swings in [0,0.5), right leg in [0.5,1).
+    amp 0 = just standing, amp 1 = full stepping."""
     ctrl = {}
-    for side, sign, offset in (("l", 1, 0.0), ("r", -1, math.pi)):
-        s = math.sin(phase + offset)
-        c = math.cos(phase + offset)
-        swing = amp * s                      # forward/back hip swing
-        lift = amp * max(0.0, c)             # foot lift (only in the swing half)
+    for side, sign, offset in (("l", 1, 0.0), ("r", -1, 0.5)):
+        ph = (phase + offset) % 1.0
+        swing = ph < 0.5                       # is this leg in the air?
+        s = ph * 2 if swing else (ph - 0.5) * 2
+        c = math.cos(math.pi * s)
 
-        hip = -CROUCH / 2 - STRIDE * swing
-        knee = CROUCH + LIFT * lift
-        ankle = -(hip + knee)                # keeps the foot flat on the ground
+        # Swinging leg moves from behind to in front; standing leg slides back under the body
+        hip_swing = STRIDE * c if swing else -STRIDE * c
+        lift = math.sin(math.pi * s) if swing else 0.0   # foot height only while swinging
 
-        # Right joints have mirrored axes, so their sign flips
+        hip = -CROUCH / 2 - LEAN + amp * hip_swing
+        knee = CROUCH + amp * LIFT * lift
+        ankle = hip + knee                     # keeps the foot flat (correct sign for OP3)
+
         ctrl[f"{side}_hip_pitch"] = sign * hip
         ctrl[f"{side}_knee"] = sign * knee
         ctrl[f"{side}_ank_pitch"] = sign * ankle
 
-        # Weight shift: peaks just before the left foot lifts, so the body
-        # is already over the other foot. Hip and ankle cancel (foot stays flat).
-        shift = ROLL_SIGN * ROLL * amp * math.cos(phase + ROLL_LEAD)
-        ctrl[f"{side}_hip_roll"] = shift
-        ctrl[f"{side}_ank_roll"] = -shift
-
-    # Arms swing opposite to the legs (flip a sign here if they swing the wrong way)
-    ctrl["l_sho_pitch"] = -ARM * amp * math.sin(phase)
-    ctrl["r_sho_pitch"] = -ARM * amp * math.sin(phase)
+        # Weight shift: body moves over the standing foot before the other foot lifts.
+        # Same value on hip and ankle roll, on both legs.
+        roll = ROLL_SIGN * ROLL * amp * math.sin(2 * math.pi * phase)
+        ctrl[f"{side}_hip_roll"] = roll
+        ctrl[f"{side}_ank_roll"] = roll
     return ctrl
 
-# ---------------- Main loop ----------------
-phase = 0.0                 # gait phase, advanced smoothly (never jumps)
-amp = 0.0                   # walking amplitude 0..1
-cur_dir = 1                 # current walking direction
-walk_t0 = T_SETTLE + T_CROUCH
+phase = 0.0
 last_print = -1.0
 
 with mujoco.viewer.launch_passive(model, data) as viewer:
@@ -85,21 +69,13 @@ with mujoco.viewer.launch_passive(model, data) as viewer:
         t = data.time
 
         if t > T_SETTLE:
-            # Blend from zero command to the target pose (no sudden jump)
-            blend = min(1.0, (t - T_SETTLE) / T_CROUCH)
-
-            if MODE == "walk" and t > walk_t0:
-                want_dir = 1 if int((t - walk_t0) // SWITCH_EVERY) % 2 == 0 else -1
-                if want_dir != cur_dir:
-                    # Fade out to a standstill, then reverse
-                    amp = max(0.0, amp - AMP_RATE * dt)
-                    if amp == 0.0:
-                        cur_dir = want_dir
-                else:
-                    amp = min(1.0, amp + AMP_RATE * dt)
-                phase += 2 * math.pi * SPEED * cur_dir * dt
-
-            for joint, angle in pose(phase, amp).items():
+            blend = min(1.0, (t - T_SETTLE) / T_CROUCH)           # smooth crouch, no sudden jump
+            t_walk = T_SETTLE + T_CROUCH
+            amp = 0.0
+            if t > t_walk:
+                amp = min(1.0, (t - t_walk) / T_RAMP)             # fade stepping in
+                phase = (phase + SPEED * dt) % 1.0                # phase never jumps
+            for joint, angle in gait(phase, amp).items():
                 data.ctrl[act(joint)] = blend * angle
 
         mujoco.mj_step(model, data)
@@ -108,14 +84,11 @@ with mujoco.viewer.launch_passive(model, data) as viewer:
         # Debug output twice per second
         if t - last_print >= 0.5:
             last_print = t
-            if has_free:
-                w, x, y, z = data.qpos[3:7]
-                up_z = 1 - 2 * (x * x + y * y)   # 1.0 = upright, 0 = lying down
-                status = "FALLEN" if up_z < 0.5 else "ok"
-                print(f"[DEBUG] t={t:5.1f}s height={data.qpos[2]:.3f} upright={up_z:.2f} "
-                      f"amp={amp:.2f} dir={cur_dir} {status}")
-            else:
-                print(f"[DEBUG] t={t:5.1f}s amp={amp:.2f} dir={cur_dir}")
+            x, y, z, w = data.qpos[0], data.qpos[1], data.qpos[2], data.qpos[3:7]
+            up = 1 - 2 * (w[1] ** 2 + w[2] ** 2)                  # 1.0 = upright, 0 = lying down
+            status = "FALLEN" if up < 0.6 else "ok"
+            print(f"[DEBUG] t={t:5.1f}s  x={x:+.3f}  y={y:+.3f}  height={z:.3f}  upright={up:.2f}  "
+                  f"phase={phase:.2f}  {status}")
 
         # Run at real-time speed
         ahead = data.time - (time.time() - wall0)
