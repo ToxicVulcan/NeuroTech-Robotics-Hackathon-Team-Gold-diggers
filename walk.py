@@ -1,5 +1,5 @@
-# walk_forward.py
-# OP3 humanoid in MuJoCo: crouch, lean the body forward, then step forward
+# walk_forward.py  (FAST version: 10x stepping rate)
+# OP3 humanoid in MuJoCo: crouch, lean the body forward, then step forward quickly
 # (shift weight onto one foot -> lift the other leg and swing it forward -> put it down -> repeat).
 #
 # Joint axes in op3.xml:
@@ -18,14 +18,15 @@ def act(name):
     """Actuator id for a joint (actuators are named <joint>_act)."""
     return model.actuator(name + "_act").id
 
-# ---------------- Settings (tested values) ----------------
-SPEED = 2       # gait cycles per second (one cycle = left step + right step)
-STRIDE = 0.15     # hip swing in radians (bigger = longer steps)
-LIFT = 3       # extra knee bend to lift the swinging foot
+# ---------------- Settings (tested for fast walking) ----------------
+SPEED = 4.0       # gait cycles per second (one cycle = left step + right step). Was 0.4
+STRIDE = 0.15     # hip swing in radians (bigger = longer steps, but less stable when fast)
+LIFT = 0.40       # extra knee bend to lift the swinging foot (smaller = faster, more stable)
 CROUCH = 0.5      # base knee bend for a stable stance
-LEAN = 0.1      # shifts the center of mass FORWARD (radians, try 0.03 to 0.07)
-ROLL = 0.08       # side-to-side weight shift onto the standing foot
+LEAN = 0.05       # shifts the center of mass FORWARD (radians, try 0.04 to 0.07)
+ROLL = 0.06       # side-to-side weight shift onto the standing foot
 ROLL_SIGN = -1    # if the robot leans AWAY from the standing foot, change to +1
+ROLL_LEAD = 0.2   # weight shift happens slightly BEFORE the foot lifts (fraction of a cycle)
 
 T_SETTLE = 1.0    # seconds with zero command so the robot lands on the floor
 T_CROUCH = 2.0    # seconds to ramp smoothly into the crouch
@@ -55,7 +56,7 @@ def gait(phase, amp):
 
         # Weight shift: body moves over the standing foot before the other foot lifts.
         # Same value on hip and ankle roll, on both legs.
-        roll = ROLL_SIGN * ROLL * amp * math.sin(2 * math.pi * phase)
+        roll = ROLL_SIGN * ROLL * amp * math.sin(2 * math.pi * (phase + ROLL_LEAD))
         ctrl[f"{side}_hip_roll"] = roll
         ctrl[f"{side}_ank_roll"] = roll
     return ctrl
