@@ -28,8 +28,10 @@
 import sys, time, math
 import numpy as np
 import mujoco, mujoco.viewer
-
-model = mujoco.MjModel.from_xml_path("scene.xml")
+import os
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+SCENE_PATH = os.path.join(BASE_DIR, "scene.xml")
+model = mujoco.MjModel.from_xml_path(SCENE_PATH)
 data = mujoco.MjData(model)
 dt = model.opt.timestep
 
