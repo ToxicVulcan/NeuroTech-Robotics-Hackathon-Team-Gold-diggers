@@ -28,10 +28,8 @@
 import sys, time, math
 import numpy as np
 import mujoco, mujoco.viewer
-import os
-BASE_DIR = os.path.dirname(os.path.abspath(__file__))
-SCENE_PATH = os.path.join(BASE_DIR, "scene.xml")
-model = mujoco.MjModel.from_xml_path(SCENE_PATH)
+
+model = mujoco.MjModel.from_xml_path("scene.xml")
 data = mujoco.MjData(model)
 dt = model.opt.timestep
 
@@ -42,7 +40,9 @@ def act(name):
 # ---------------- Push settings ----------------
 PUSH_SPEED = 0.4       # how hard one click / arrow key pushes (speed change of the robot, m/s)
                        #   0.4 = it always has to step to save itself (tested in all 4 directions)
-PUSH_TIME = 0.1        # push duration (s). Force = robot mass * PUSH_SPEED / PUSH_TIME
+PUSH_TIME = 0.1        # push duration (s). Force = robot mass * PUSH_SPEED / PUSH_TIME. Shorter, harder
+                       #   kicks (e.g. 0.03) tip it more and repeated pushes then make it fall
+FPS = 60               # how many pictures per second the viewer draws
 PUSH_CLICKED_PART = False   # False: a click pushes the torso. True: pushes the part you clicked
                             #   (a push on the head tips it much harder)
 
@@ -391,19 +391,28 @@ def main():
     def key_callback(keycode):           # called by the viewer: just remember the key
         keys.append(keycode)
     with mujoco.viewer.launch_passive(model, data, key_callback=key_callback) as viewer:
-        last_select = viewer.perturb.select
+        viewer.perturb.select = 0
         last_print = -1.0
-        wall0 = time.time()
+        last_time = data.time
+        last_draw = 0.0
+        wall0, sim0 = time.time(), data.time
         while viewer.is_running():
             with viewer.lock():
-                # double-click on the robot selects a part -> push that part away from the camera
+                # MuJoCo "Reset" button / Backspace puts the robot back straight-legged in the
+                # air -> start again from the crouch with a fresh controller (no falling)
+                if data.time < last_time:
+                    reset_robot()
+                    bal, pusher = Balancer(), Pusher()
+                    wall0, sim0 = time.time(), data.time
+                    print("[RESET] robot crouched again")
+                # double-click on the robot -> push it away from the camera. The selection is
+                # cleared straight away, so every new double-click pushes again
                 sel = viewer.perturb.select
-                if sel != last_select:
-                    last_select = sel
-                    if sel > 0:
-                        az = math.radians(viewer.cam.azimuth)
-                        pusher.push(np.array([math.cos(az), math.sin(az)]),
-                                    body=sel if PUSH_CLICKED_PART else TORSO)
+                if sel > 0 and not (viewer.perturb.active & mujoco.mjtPertBit.mjPERT_TRANSLATE):
+                    az = math.radians(viewer.cam.azimuth)
+                    pusher.push(np.array([math.cos(az), math.sin(az)]),
+                                body=sel if PUSH_CLICKED_PART else TORSO)
+                    viewer.perturb.select = 0
                 # arrow keys: 265 = up, 264 = down, 263 = left, 262 = right
                 while keys:
                     k = keys.pop(0)
@@ -414,8 +423,15 @@ def main():
                 pusher.apply()
                 mujoco.mjv_applyPerturbForce(model, data, viewer.perturb)   # Ctrl + right-drag
                 bal.step()
-            mujoco.mj_step(model, data)
-            viewer.sync()
+                mujoco.mj_step(model, data)
+                last_time = data.time
+
+            # draw the picture FPS times per second (drawing after every 2 ms physics step was
+            # what made the viewer slow and laggy)
+            now = time.time()
+            if now - last_draw >= 1.0 / FPS:
+                viewer.sync()
+                last_draw = now
 
             t = data.time
             if t - last_print >= 0.5:                  # debug output twice per second
@@ -423,9 +439,13 @@ def main():
                 roll, pitch = body_angles()
                 print(f"[DEBUG] t={t:6.1f}s  roll={math.degrees(roll):+5.1f} deg  pitch={math.degrees(pitch):+5.1f} deg  "
                       f"state={bal.state:17s} upright={upright():.2f}  {'FALLEN' if upright() < 0.6 else 'ok'}")
-            ahead = data.time - (time.time() - wall0)  # real-time speed
-            if ahead > 0:
+            # real-time speed. Only sleep when more than 5 ms ahead: on Windows a tiny sleep
+            # lasts ~15 ms, which made the robot react late
+            ahead = (data.time - sim0) - (time.time() - wall0)
+            if ahead > 0.005:
                 time.sleep(ahead)
+            elif ahead < -0.1:                         # fell behind (window dragged etc.): catch up
+                wall0, sim0 = time.time(), data.time
 
 if __name__ == "__main__":
     main()
