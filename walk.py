@@ -19,11 +19,11 @@ def act(name):
     return model.actuator(name + "_act").id
 
 # ---------------- Settings (tested values) ----------------
-SPEED = 0.4       # gait cycles per second (one cycle = left step + right step)
+SPEED = 2       # gait cycles per second (one cycle = left step + right step)
 STRIDE = 0.15     # hip swing in radians (bigger = longer steps)
-LIFT = 0.30       # extra knee bend to lift the swinging foot
+LIFT = 3       # extra knee bend to lift the swinging foot
 CROUCH = 0.5      # base knee bend for a stable stance
-LEAN = 0.05       # shifts the center of mass FORWARD (radians, try 0.03 to 0.07)
+LEAN = 0.1      # shifts the center of mass FORWARD (radians, try 0.03 to 0.07)
 ROLL = 0.08       # side-to-side weight shift onto the standing foot
 ROLL_SIGN = -1    # if the robot leans AWAY from the standing foot, change to +1
 
