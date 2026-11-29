@@ -43,7 +43,7 @@ def act(name):
 
 # ---------------- Push settings ----------------
 PUSH_SPEED = 0.7       # how hard one click / arrow key pushes (speed change of the robot, m/s)
-PUSH_TIME = 0.1        # push duration (s). Force = robot mass * PUSH_SPEED / PUSH_TIME.
+PUSH_TIME = 0.5        # push duration (s). Force = robot mass * PUSH_SPEED / PUSH_TIME.
 FPS = 60               # how many pictures per second the viewer draws
 PUSH_CLICKED_PART = False   # False: a click pushes the torso. True: pushes the part you clicked
 
